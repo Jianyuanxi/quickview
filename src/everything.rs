@@ -16,7 +16,8 @@ const LVNI_FOCUSED: isize = 1;
 
 /// 前台窗口是 Everything 的搜索窗口（托盘那个隐藏的 EVERYTHING_TASKBAR_NOTIFICATION 不算）
 pub fn is_window(cls: &str) -> bool {
-    cls.starts_with("EVERYTHING") && cls != "EVERYTHING_TASKBAR_NOTIFICATION"
+    // 带实例名（-instance x）时类名后面加 _(x)，托盘窗口也一样
+    cls.starts_with("EVERYTHING") && !cls.starts_with("EVERYTHING_TASKBAR_NOTIFICATION")
 }
 
 fn send(h: HWND, msg: u32, wp: usize, lp: isize) -> Option<isize> {
@@ -53,14 +54,52 @@ pub fn position(top: HWND) -> Option<(usize, usize)> {
     (n > 0 && i >= 0).then_some((i as usize, n as usize))
 }
 
-/// 在结果列表里按一下 ↑/↓（Everything 自己的选中项跟着走），返回新的 (路径, 序号, 总数)
+/// 结果列表移到上/下一项（Everything 自己的选中项跟着走），返回新的 (路径, 序号, 总数)
+/// 不模拟方向键：1.4 被 QuickView 抢过前台后就不理外部发来的按键，直到它自己回到前台（实测）；
+/// 直接用 LVM_SETITEMSTATE 改选中和焦点，1.4/1.5 都会跟着更新，复制路径、隐藏窗口标题都是新项
 pub fn step(top: HWND, d: i64) -> Option<(String, usize, usize)> {
     let lv = list(top)?;
-    let vk = if d < 0 { 0x26 } else { 0x28 }; // VK_UP / VK_DOWN
-    send(lv, WM_KEYDOWN, vk, 0)?;
-    send(lv, WM_KEYUP, vk, 0)?;
+    let (i0, n) = position(top)?;
+    if (d < 0 && i0 == 0) || (d > 0 && i0 + 1 >= n) {
+        return None; // 列表不循环，到头了
+    }
+    let j = if d < 0 { i0 - 1 } else { i0 + 1 };
+    const LVIS_FOCUSED: u32 = 1;
+    const LVIS_SELECTED: u32 = 2;
+    set_item_state(lv, -1, 0, LVIS_SELECTED)?; // 先全部取消选中
+    set_item_state(lv, j as i32, LVIS_FOCUSED | LVIS_SELECTED, LVIS_FOCUSED | LVIS_SELECTED)?;
+    send(lv, 0x1013, j, 0); // LVM_ENSUREVISIBLE
     let (i, n) = position(top)?;
     Some((selected(top)?, i, n))
+}
+
+/// 跨进程发 LVM_SETITEMSTATE：LVITEMW 要放在 Everything 进程的内存里
+fn set_item_state(lv: HWND, item: i32, state: u32, mask: u32) -> Option<()> {
+    use windows::Win32::System::Diagnostics::Debug::WriteProcessMemory;
+    use windows::Win32::System::Threading::*;
+    const LVIF_STATE: u32 = 8;
+    const LVM_SETITEMSTATE: u32 = 0x102B;
+    unsafe {
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(lv, Some(&mut pid));
+        let hp = OpenProcess(PROCESS_VM_OPERATION | PROCESS_VM_WRITE, false, pid).ok()?;
+        // LVITEMW 开头：mask, iItem, iSubItem, state, stateMask；其余字段 SETITEMSTATE 不读，整块 128 字节清零
+        let mut buf = [0u8; 128];
+        buf[0..4].copy_from_slice(&LVIF_STATE.to_le_bytes());
+        buf[4..8].copy_from_slice(&item.to_le_bytes());
+        buf[12..16].copy_from_slice(&state.to_le_bytes());
+        buf[16..20].copy_from_slice(&mask.to_le_bytes());
+        let mem = VirtualAllocEx(hp, None, buf.len(), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        let mut ok = None;
+        if !mem.is_null() {
+            if WriteProcessMemory(hp, mem, buf.as_ptr() as _, buf.len(), None).is_ok() {
+                ok = send(lv, LVM_SETITEMSTATE, item as isize as usize, mem as isize).map(|_| ());
+            }
+            let _ = VirtualFreeEx(hp, mem, 0, MEM_RELEASE);
+        }
+        let _ = CloseHandle(hp);
+        ok
+    }
 }
 
 fn open_clipboard() -> bool {
