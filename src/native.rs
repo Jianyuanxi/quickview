@@ -74,10 +74,10 @@ unsafe extern "system" fn kb_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT 
     CallNextHookEx(None, code, wp, lp)
 }
 
-/// 前台是资源管理器/桌面，且焦点在文件列表上（不在地址栏、搜索框、重命名框）
+/// 前台是资源管理器/桌面/Everything，且焦点在文件列表上（不在地址栏、搜索框、重命名框）
 fn is_explorer_list(fg: HWND) -> bool {
     let cls = crate::shell::class_name(fg);
-    if !matches!(cls.as_str(), "CabinetWClass" | "ExploreWClass" | "Progman" | "WorkerW") {
+    if !matches!(cls.as_str(), "CabinetWClass" | "ExploreWClass" | "Progman" | "WorkerW") && !crate::everything::is_window(&cls) {
         return false;
     }
     unsafe {

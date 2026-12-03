@@ -1,4 +1,5 @@
 #![windows_subsystem = "windows"]
+mod everything;
 mod info;
 mod native;
 mod paddle;
@@ -30,6 +31,10 @@ fn release_after() -> Duration {
 enum UserEvent {
     Preview { fg: isize, items: Vec<String> },
     List { items: Vec<String>, index: usize },
+    /// Everything 的结果列表位置；`path` 是当时选中的文件，用户已切走就不用
+    EvList { win: isize, path: String, index: usize, count: usize },
+    /// 在 Everything 结果列表里移动后的新选中项
+    EvMove { path: String, index: usize, count: usize },
     Js(String),
     TrayRetry,
     /// 预览窗口在前台时钩子截下的按键（native::KEY_*）
@@ -42,6 +47,7 @@ enum UserEvent {
 enum WorkerCmd {
     Query(isize),
     Select(String),
+    EvStep(isize, i64),
 }
 
 macro_rules! asset {
@@ -138,6 +144,10 @@ struct App {
     drives: u32,
     proxy: EventLoopProxy<UserEvent>,
     worker: mpsc::Sender<WorkerCmd>,
+    /// 从 Everything 打开时它的窗口句柄（↑/↓ 交给它的结果列表移动），否则 0
+    ev_win: isize,
+    /// Everything 结果列表里的 (序号, 总数)
+    ev_pos: (usize, usize),
 }
 
 impl App {
@@ -180,7 +190,8 @@ impl App {
         if let Some(w) = &self.webview {
             self.drives = map_drives(w, self.drives);
         }
-        let v = info::basic(&path, self.index, self.items.len());
+        let (i, n) = if self.ev_win != 0 { self.ev_pos } else { (self.index, self.items.len()) };
+        let v = info::basic(&path, i, n);
         self.window.set_title(v["name"].as_str().unwrap_or("QuickView"));
         let f = |k: &str| v[k].as_f64().unwrap_or(0.0);
         self.resize(f("pw"), f("ph"), f("pr"));
@@ -195,6 +206,7 @@ impl App {
             return;
         }
         self.prev_fg = fg;
+        self.ev_win = 0;
         self.items = items;
         self.index = 0;
         self.ensure_webview();
@@ -253,6 +265,10 @@ impl App {
     }
 
     fn step(&mut self, d: i64) {
+        if self.ev_win != 0 {
+            let _ = self.worker.send(WorkerCmd::EvStep(self.ev_win, d));
+            return;
+        }
         if self.items.len() < 2 {
             return;
         }
@@ -500,7 +516,17 @@ fn main() {
             for cmd in wrx {
                 match cmd {
                     WorkerCmd::Query(fg) => {
-                        let Some((sel, v)) = shell::selection(windows::Win32::Foundation::HWND(fg as _)) else { continue };
+                        let h = windows::Win32::Foundation::HWND(fg as _);
+                        if everything::is_window(&shell::class_name(h)) {
+                            let Some(path) = everything::selected(h) else { continue };
+                            let _ = p.send_event(UserEvent::Preview { fg, items: vec![path.clone()] });
+                            if let Some((index, count)) = everything::position(h) {
+                                let _ = p.send_event(UserEvent::EvList { win: fg, path, index, count });
+                            }
+                            view = None;
+                            continue;
+                        }
+                        let Some((sel, v)) = shell::selection(h) else { continue };
                         let single = sel.len() == 1;
                         let first = sel[0].clone();
                         let _ = p.send_event(UserEvent::Preview { fg, items: sel });
@@ -516,6 +542,11 @@ fn main() {
                     WorkerCmd::Select(path) => {
                         if let Some(v) = &view {
                             shell::select_in_view(v, &path);
+                        }
+                    }
+                    WorkerCmd::EvStep(win, d) => {
+                        if let Some((path, index, count)) = everything::step(windows::Win32::Foundation::HWND(win as _), d) {
+                            let _ = p.send_event(UserEvent::EvMove { path, index, count });
                         }
                     }
                 }
@@ -584,7 +615,7 @@ fn main() {
     let _ = menu.append(&auto_item);
     let _ = menu.append(&quit_item);
     // 开机自启时任务栏可能还没起来，托盘创建会失败；失败不退出，前两分钟每 2 秒重试一次，之后跟着 Tick 重试
-    let make_tray = move || TrayIconBuilder::new().with_menu(Box::new(menu.clone())).with_tooltip("QuickView 快速预览（资源管理器里选中文件按空格）").with_icon(tray_icon.clone()).build().ok();
+    let make_tray = move || TrayIconBuilder::new().with_menu(Box::new(menu.clone())).with_tooltip("QuickView 快速预览（资源管理器或 Everything 里选中文件按空格）").with_icon(tray_icon.clone()).build().ok();
     let mut tray = make_tray();
     if tray.is_none() {
         let p = proxy.clone();
@@ -618,6 +649,8 @@ fn main() {
         drives: 0,
         proxy,
         worker: wtx,
+        ev_win: 0,
+        ev_pos: (0, 0),
     };
 
     event_loop.run(move |event, _, cf| {
@@ -631,6 +664,23 @@ fn main() {
                     app.index = index;
                     let js = format!("peek.position({},{})", app.index, app.items.len());
                     app.eval(js);
+                }
+            }
+            Event::UserEvent(UserEvent::EvList { win, path, index, count }) => {
+                if app.items.len() == 1 && app.items[0] == path {
+                    app.ev_win = win;
+                    app.ev_pos = (index, count);
+                    let js = format!("peek.position({},{})", index, count);
+                    app.eval(js);
+                }
+            }
+            Event::UserEvent(UserEvent::EvMove { path, index, count }) => {
+                // 到头了（Everything 列表不循环）还是同一个文件，不重新加载
+                if app.ev_win != 0 && app.items.get(0) != Some(&path) {
+                    app.items = vec![path];
+                    app.index = 0;
+                    app.ev_pos = (index, count);
+                    app.show_current();
                 }
             }
             Event::UserEvent(UserEvent::Js(js)) => app.eval(js),

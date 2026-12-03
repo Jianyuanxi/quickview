@@ -1,6 +1,6 @@
 # QuickView
 
-Windows 上的空格预览：在资源管理器或桌面选中文件，按空格立刻看内容，再按空格关闭。思路和 [QuickLook](https://github.com/QL-Win/QuickLook) 一样，重写的目标是**快**和**常驻时占用小**。
+Windows 上的空格预览：在资源管理器、桌面或 Everything 里选中文件，按空格立刻看内容，再按空格关闭。思路和 [QuickLook](https://github.com/QL-Win/QuickLook) 一样，重写的目标是**快**和**常驻时占用小**。
 
 Rust（tao + wry / WebView2）写成的单个 exe，界面文件编译时打包进去，不需要安装。
 
@@ -29,7 +29,9 @@ Rust（tao + wry / WebView2）写成的单个 exe，界面文件编译时打包�
 
 ## 使用
 
-在资源管理器或桌面选中文件，按空格。程序没在运行时从开始菜单打开 QuickView。
+在资源管理器、桌面或 [Everything](https://www.voidtools.com/) 的结果列表里选中文件，按空格。程序没在运行时从开始菜单打开 QuickView。
+
+Everything 1.4 和 1.5 都支持，↑/↓ 切换时 Everything 里的选中项跟着走。1.4 取选中项要借用剪贴板，用完会把原内容放回去，但剪贴板历史（Win+V）里会多一条路径；Everything 以管理员身份运行时不支持。
 
 命令行：`QuickView.exe <路径>` 把文件交给已运行的实例预览。
 
