@@ -68,7 +68,21 @@ static ASSETS: &[(&str, &[u8], &str)] = &[
     asset!("vendor/hl-light.css", "text/css"),
     asset!("vendor/hl-dark.css", "text/css"),
     asset!("vendor/github-markdown.css", "text/css"),
+    // pdf.js：只在加密 PDF（系统渲染器打不开）和 PDF 里查找/选字时按需加载
+    asset!("vendor/pdfjs/pdf.min.mjs", "text/javascript"),
+    asset!("vendor/pdfjs/pdf.worker.min.mjs", "text/javascript"),
 ];
+
+/// pdf.js 的 CMap（中文 PDF 常用预定义编码）和 wasm 解码器：安装目录下的 pdfjs\，开发时退回仓库 assets\pdfjs
+fn pdfjs_file(rel: &str) -> Option<Vec<u8>> {
+    if rel.split('/').any(|s| s.is_empty() || s == ".." || s.contains(['\\', ':'])) {
+        return None;
+    }
+    let exe = std::env::current_exe().ok()?;
+    let a = exe.parent()?.join("pdfjs").join(rel);
+    let b = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets").join("pdfjs").join(rel);
+    std::fs::read(a).or_else(|_| std::fs::read(b)).ok()
+}
 
 fn bytes(ty: &str, b: Option<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
     match b {
@@ -104,6 +118,13 @@ fn serve_async(req: wry::http::Request<Vec<u8>>, res: wry::RequestAsyncResponder
 
 fn serve(path: &str) -> Response<Cow<'static, [u8]>> {
     let path = if path.is_empty() { "index.html" } else { path };
+    if let Some(rel) = path.strip_prefix("pdfjs/") {
+        let ty = if rel.ends_with(".wasm") { "application/wasm" } else { "application/octet-stream" };
+        return match pdfjs_file(rel) {
+            Some(b) => Response::builder().header("Content-Type", ty).body(Cow::Owned(b)).unwrap(),
+            None => Response::builder().status(404).body(Cow::Borrowed(&[][..])).unwrap(),
+        };
+    }
     match ASSETS.iter().find(|a| a.0 == path) {
         Some(a) => Response::builder().header("Content-Type", a.2).body(Cow::Borrowed(a.1)).unwrap(),
         None => Response::builder().status(404).body(Cow::Borrowed(&[][..])).unwrap(),

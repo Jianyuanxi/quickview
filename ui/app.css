@@ -114,7 +114,25 @@ table.grid tr:first-child td, table.grid th { background: var(--panel); font-wei
 .docx-host { background: var(--paper); min-height: 100%; user-select: text; }
 /* PDF 页面：灰底上白纸加阴影，同 docx；图片加载前先显示白纸占位 */
 .pdf { background: var(--paper); min-height: 100%; padding: 12px; display: flex; flex-direction: column; gap: 12px; }
-.pdf .pg { width: 100%; background: #fff; box-shadow: 0 1px 6px rgba(0,0,0,.18); flex: none; }
+.pdf .pg { position: relative; width: 100%; background: #fff; box-shadow: 0 1px 6px rgba(0,0,0,.18); flex: none; }
+/* pdf.js 文字层（摘自 pdf.js 6.5 web/pdf_viewer.css 的 .textLayer）：透明文字叠在页图上，用来选字和查找 */
+.pdf .textLayer { --scale-round-x: 1px; --scale-round-y: 1px; --min-font-size: 1;
+  --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size)); --min-font-size-inv: calc(1 / var(--min-font-size));
+  position: absolute; inset: 0; overflow: clip; opacity: 1; line-height: 1; letter-spacing: normal; word-spacing: normal;
+  text-align: initial; text-size-adjust: none; forced-color-adjust: none; transform-origin: 0 0; z-index: 0; user-select: text; }
+.pdf .textLayer :is(span, br) { color: transparent; position: absolute; white-space: pre; cursor: text; transform-origin: 0% 0%; user-select: text; }
+.pdf .textLayer > :not(.markedContent), .pdf .textLayer .markedContent span:not(.markedContent) {
+  z-index: 1; --font-height: 0; font-size: calc(var(--text-scale-factor) * var(--font-height));
+  --scale-x: 1; --rotate: 0deg; transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv)); }
+.pdf .textLayer .markedContent { display: contents; }
+.pdf .textLayer span[role="img"] { user-select: none; cursor: default; }
+.pdf .textLayer ::selection { background: color-mix(in srgb, AccentColor, transparent 50%); color: transparent; }
+.pdf .textLayer br::selection { background: transparent; }
+.pdf .textLayer .endOfContent { display: block; position: absolute; inset: 100% 0 0; z-index: 0; cursor: default; user-select: none; }
+.pdf .textLayer.selecting .endOfContent { top: 0; }
+/* 文字层是透明的：高亮只铺半透明底色，字保持透明，透出下面页图里的原字 */
+.pdf .textLayer ::highlight(peek-hit) { background-color: rgb(250 204 21 / .45); color: transparent; }
+.pdf .textLayer ::highlight(peek-cur) { background-color: rgb(249 115 22 / .55); color: transparent; }
 .pdf .pg img { display: block; width: 100%; height: 100%; opacity: 0; transition: opacity .15s; user-select: none; }
 .pdf .pg.ok img { opacity: 1; }
 .docx-host .docx-wrapper { background: transparent !important; padding: 20px !important; }

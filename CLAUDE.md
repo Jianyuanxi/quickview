@@ -8,7 +8,7 @@ Windows 上资源管理器（及 Everything）选中文件按空格预览。Rust
 - **图标**用 `assets/app.svg`（浅灰文档 + 灰蓝放大镜，低对比，用户选的 A2），`assets/app.ico` 由它渲染出 16–256 九个尺寸，`build.rs` 用 embed-resource 嵌成资源 1；窗口、任务栏、托盘都 `from_resource(1)`。
 - **自启用启动文件夹快捷方式 `QuickView.lnk`，不要改回 HKCU `Run`**：本机开机时 Explorer 跳过了新写入的 Run 项（Shell-Core/Operational 日志 9707 里没有它，同次开机的 Span 等都执行了；补上 `RunNotification\StartupTNoti<名字>=1` 也照样跳过，已实测），快捷方式能正常启动（2026-10-20 重启验证）。启动时把旧的 `Run\Peek`、`Run\QuickView` 及其 `StartupApproved\Run` 记录删掉；“设置 > 启动应用”里关掉会在 `StartupApproved\StartupFolder\QuickView.lnk` 写奇数首字节，`autostart_enabled` 要认这个；首次运行只在快捷方式不存在时创建，不覆盖用户在设置里的开关。
 - 开机自启、常驻，**空闲内存尽量小**：WebView2 按需创建，隐藏 `RELEASE_AFTER`（默认 300 秒）后释放。
-- **速度第一，任何格式都是**（"和用 WPS 打开一样慢就没意义"）。PDF 不用 WebView2 内置查看器（要读完整个文件，80 MB 教材 5 秒），用 `native::pdf_render`（Windows.Data.Pdf）按页渲染 JPEG、只加载滚到附近的页，大文件 0.1–0.5 秒出第一页；只有系统渲染失败（加密等）才退回内置查看器。
+- **速度第一，任何格式都是**（"和用 WPS 打开一样慢就没意义"）：**打开最多允许约 1 秒，不能有明显的等待感、卡顿感**，在这之上再求质量（2026-12-04 用户定）。PDF 不用 WebView2 内置查看器（要读完整个文件，80 MB 教材 5 秒），用 `native::pdf_render`（Windows.Data.Pdf）按页渲染 JPEG、只加载滚到附近的页，大文件 0.1–0.5 秒出第一页。系统渲染失败的（AES-256 受限权限加密等）改用 pdf.js 6.5.438 在页面里按页画 canvas 转 JPEG，不退回内置查看器（查看器里查找搜不到字、选字后吞掉空格）；pdf.js 也打不开（要打开密码）才退回 iframe。两条路都在页图上叠 pdf.js 透明文字层（选字复制、查找）：≤30 MB（`AUTO_LAYER_MAX`）的页图加载完就叠，更大的等查找用到才读。`ui/vendor/pdfjs/` 的 `pdf.min.mjs`、`pdf.worker.min.mjs` 未改动、编进 exe；cmaps 和 wasm 在 `assets/pdfjs/`，安装到 `{app}\pdfjs\`，由 `/pdfjs/` 路由读取（开发版退回仓库里的 `assets/pdfjs`）。
 - 空格出预览要快、不卡；Office 预览**速度优先**，清晰度可以比原版低，但要看得清内容（用户只是先看一眼，细看会用 WPS 打开）。
 - 文件大小**自动换单位，1024 进制，保留两位小数**（如 `1.00 GB`，不要写成 `1024 MB`），不额外显示字节数，只在详细信息面板里显示。Rust `info::fmt_size` 和 JS `fmtSize` 两处保持一致。
 - **不做文件夹大小/文件数统计**（用户嫌慢且没用，已删），不要加回来。
@@ -20,7 +20,7 @@ Windows 上资源管理器（及 Everything）选中文件按空格预览。Rust
 - **图片滚轮直接缩放**（不需要 Ctrl），以鼠标位置为中心。
 - Markdown 有左侧目录（≥2 个标题时显示）。
 - **窗口无系统标题栏、无底部状态栏**，只有一条固定的白色顶栏（深色模式跟随系统）：最左文件名，右边图标按钮（`button.ic` + 内联 SVG，不写文字），按住空白处拖动窗口。OCR 按钮只在图片里显示。PDF 不显示工具栏/页码，docx 不显示页码。查找框、详细信息、识别结果是浮在内容右上角的卡片（`.pop`），不挤占预览区；按钮按下有缩放反馈，开关按钮打开时浅蓝底。详细信息和识别结果互斥，点原按钮或卡片外任意处关闭；查找框只能点按钮/×/Esc 关。识别文字只显示识别结果卡片，不进详细信息。
-- 查找不用 `window.find`（输入框有焦点时找不到页面文字），自己遍历 `#view` 文本节点，用 CSS Custom Highlight 高亮全部/当前结果，显示 `当前/总数`（无结果 `0/0`）。PDF 是渲染出的图片，查不到字。
+- 查找不用 `window.find`（输入框有焦点时找不到页面文字），自己遍历 `#view` 文本节点，用 CSS Custom Highlight 高亮全部/当前结果，显示 `当前/总数`（无结果 `0/0`）。PDF 另走 `pdfRunFind`：逐页取 pdf.js 文字（不依赖是否渲染过），找到第一个先跳过去，剩下的边数边显示 `…`，结果落在文字层上高亮。
 - **自动换行，不出横向滚动**（代码、文本、Markdown 都 `pre-wrap`；PDF 底部横向滚动条靠加高 iframe 裁掉）。
 - 文档类（docx/pdf/pptx）按原字体显示；代码和纯文本照原版用 14px Consolas + 微软雅黑 UI（`<code>` 要 `font: inherit`，否则落到宋体）。
 - Markdown 正文用 `vendor/github-markdown.css`（同原版），目录照原版 178px 浅灰底、树状缩进、当前章节左侧蓝条。
@@ -38,7 +38,7 @@ Windows 上资源管理器（及 Everything）选中文件按空格预览。Rust
 - `src/shell.rs`：IShellWindows 取当前标签页选中项、视图全部项、同步选中。
 - `src/info.rs`：大小/时间格式化、哈希、旧版 Office 经 LibreOffice 转 PDF（缓存在 `%LOCALAPPDATA%\QuickView\cache`，`clean_cache` 按 30 天 / 300 MB 最近使用回收，残留 tmp 目录 10 分钟后删）。
 - WebView2 用户数据在 `%LOCALAPPDATA%\QuickView\WebView2`：已加 `--disable-component-update` 关掉组件下载（DRM、广告过滤规则，约 57 MB），残留组件在**创建 WebView 之前**同步删除（WebView2 起来后会从 crx cache 装回并占住文件）。`with_additional_browser_args` 会替换 wry 的默认参数，默认的 `--disable-features=...` 要一并写上。
-- `ui/app.js`：按扩展名分派渲染器；docx 用 docx-preview，xlsx/xls 用 SheetJS，pptx 用 pptx-preview，md 用 marked，代码用 highlight.js，PDF 用 Windows.Data.Pdf 按页渲染（`/pdfinfo`、`/pdfpage`，异步协议在后台线程处理）。
+- `ui/app.js`：按扩展名分派渲染器；docx 用 docx-preview，xlsx/xls 用 SheetJS，pptx 用 pptx-preview，md 用 marked，代码用 highlight.js，PDF 用 Windows.Data.Pdf 按页渲染（`/pdfinfo`、`/pdfpage`，异步协议在后台线程处理），打不开的用 pdf.js。
 - 本地文件通过 `SetVirtualHostNameToFolderMapping` 映射成 `http://<盘符>.peekfs/...`。
 
 ## 打包与部署

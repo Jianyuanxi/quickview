@@ -107,31 +107,169 @@ const fit = (w, h, t) => { if (t === token && !cur.sized && w > 0 && h > 0) post
 // FitH 总会多出几像素横向滚动，把 iframe 加高后裁掉底部那条横向滚动条
 const pdfFrame = url => `<div class="center"><iframe class="full pdf" src="${url}#toolbar=0&navpanes=0&view=FitH"></iframe></div>`;
 
-// PDF 由 Rust 用 Windows.Data.Pdf 按页渲染：先拿各页尺寸排好占位，只加载滚到附近的页，大文件也能立刻出第一页
-async function renderPdf(path, url, t) {
-  const q = `p=${encodeURIComponent(path)}`;
-  const r = await fetch(`http://peek.localhost/pdfinfo?${q}`);
-  if (t !== token) return;
-  if (!r.ok) { view.innerHTML = pdfFrame(url); return; }
-  const pages = await r.json();
-  if (t !== token) return;
-  setMeta('页数', pages.length);
+// ---------- PDF ----------
+// 普通 PDF 由 Rust 用 Windows.Data.Pdf 按页渲染 JPEG（快）：先拿各页尺寸排好占位，只加载滚到附近的页。
+// 系统渲染器打不开的（AES-256 加密等）改用 pdf.js 在页面里渲染，不再退回 Edge 内置查看器
+// （查看器里的字我们的查找搜不到，选字后焦点留在查看器里，空格/Esc 也被它吞掉）。
+// 两种都在页图上叠 pdf.js 的透明文字层：能选字复制，查找也搜它。pdf.js 按需加载，不拖慢打开。
+const ORIGIN = 'http://peek.localhost/';
+let pdfjsP = null, pdfWorker = null;
+const loadPdfjs = () => pdfjsP ||= import(ORIGIN + 'vendor/pdfjs/pdf.min.mjs').then(m => {
+  m.GlobalWorkerOptions.workerSrc = ORIGIN + 'vendor/pdfjs/pdf.worker.min.mjs'; return m;
+});
+const AUTO_LAYER_MAX = 30 * 2 ** 20;   // 30 MB 以内的 PDF 看到哪页就给哪页叠文字层；更大的等用到查找时再读
+let pdfCur = null;   // { t, url, host, docP, texts: [], layers: Map(页 → Promise), done: Map(页 → 文字层), urls: [] }
+function pdfReset() {
+  if (!pdfCur) return;
+  pdfCur.docP?.then(d => d.destroy(), () => { });
+  pdfCur.urls.forEach(u => URL.revokeObjectURL(u));
+  pdfCur = null;
+}
+function pdfDoc(st = pdfCur) {
+  return st.docP ||= (async () => {
+    const m = await loadPdfjs();
+    pdfWorker ||= new m.PDFWorker();   // worker 留着复用，下一个 PDF 不用再启动
+    const data = new Uint8Array(await buffer(st.url));
+    return m.getDocument({ data, worker: pdfWorker, cMapUrl: ORIGIN + 'pdfjs/cmaps/', cMapPacked: true,
+      wasmUrl: ORIGIN + 'pdfjs/wasm/', useSystemFonts: true, isEvalSupported: false, enableXfa: false }).promise;
+  })();
+}
+const pdfText = (i, st = pdfCur) => st.texts[i] ||= pdfDoc(st).then(d => d.getPage(i + 1)).then(p => p.getTextContent());
+// 给第 i 页叠文字层（透明文字，位置和页图对齐）
+function pdfLayer(i, st = pdfCur) {
+  if (!st.layers.has(i)) st.layers.set(i, (async () => {
+    const m = await loadPdfjs(), page = await (await pdfDoc(st)).getPage(i + 1), tc = await pdfText(i, st);
+    const d = st.host?.children[i];
+    if (st !== pdfCur || !d) return null;
+    const vp = page.getViewport({ scale: 1 }), div = document.createElement('div');
+    div.className = 'textLayer'; div.dataset.w = vp.width;
+    div.style.setProperty('--total-scale-factor', d.clientWidth / vp.width);
+    d.appendChild(div);
+    await new m.TextLayer({ textContentSource: tc, container: div, viewport: vp }).render();
+    st.done.set(i, div);
+    if (hits.length && hits[0].page != null) pdfHighlight();   // 查找中途新叠的层也补上高亮
+    return div;
+  })().catch(() => null));
+  return st.layers.get(i);
+}
+// 排好各页占位，滚到附近才调 load 加载
+function pdfPages(sizes, load) {
   view.innerHTML = '<div class="pdf"></div>';
   const host = view.firstChild;
   const io = new IntersectionObserver(es => es.forEach(e => {
     if (!e.isIntersecting) return;
-    const d = e.target; io.unobserve(d);
-    const img = new Image(); img.alt = ''; img.draggable = false;
-    img.onload = () => d.classList.add('ok');
-    // 带上 t：同一路径的文件被覆盖后再预览，URL 不同才不会复用内存里的旧页图
-    img.src = `http://peek.localhost/pdfpage?${q}&n=${d.dataset.n}&w=${Math.round(d.clientWidth * devicePixelRatio)}&t=${t}`;
-    d.appendChild(img);
+    io.unobserve(e.target); load(e.target, +e.target.dataset.n);
   }), { root: view, rootMargin: '150% 0px' });
-  for (let i = 0; i < pages.length; i++) {
+  sizes.forEach(([w, h], i) => {
     const d = document.createElement('div');
-    d.className = 'pg'; d.dataset.n = i; d.style.aspectRatio = pages[i][0] + ' / ' + pages[i][1];
+    d.className = 'pg'; d.dataset.n = i; d.style.aspectRatio = w + ' / ' + h;
     host.appendChild(d); io.observe(d);
+  });
+  return host;
+}
+async function renderPdf(path, url, t) {
+  pdfReset();
+  const q = `p=${encodeURIComponent(path)}`;
+  const r = await fetch(`${ORIGIN}pdfinfo?${q}`);
+  if (t !== token) return;
+  const st = pdfCur = { t, url, host: null, docP: null, texts: [], layers: new Map(), done: new Map(), urls: [] };
+  if (r.ok) {
+    const pages = await r.json();
+    if (t !== token) return;
+    setMeta('页数', pages.length);
+    const auto = (cur?.size || 0) <= AUTO_LAYER_MAX;
+    st.host = pdfPages(pages, (d, n) => {
+      const img = new Image(); img.alt = ''; img.draggable = false;
+      img.onload = () => { d.classList.add('ok'); if (auto) setTimeout(() => st === pdfCur && pdfLayer(n, st), 50); };
+      // 带上 t：同一路径的文件被覆盖后再预览，URL 不同才不会复用内存里的旧页图
+      img.src = `${ORIGIN}pdfpage?${q}&n=${n}&w=${Math.round(d.clientWidth * devicePixelRatio)}&t=${t}`;
+      d.prepend(img);
+    });
+    return;
   }
+  try {
+    const doc = await pdfDoc(st);
+    const sizes = await Promise.all(Array.from({ length: doc.numPages }, (_, i) =>
+      doc.getPage(i + 1).then(p => { const v = p.getViewport({ scale: 1 }); return [v.width, v.height]; })));
+    if (st !== pdfCur) return;
+    setMeta('页数', doc.numPages);
+    st.host = pdfPages(sizes, (d, n) => pdfJsPage(d, n, st));
+  } catch {
+    if (st !== pdfCur) return;
+    pdfReset(); view.innerHTML = pdfFrame(url);   // 要打开密码这类 pdf.js 也打不开的，才退回内置查看器
+  }
+}
+// pdf.js 渲染一页：画到 canvas 再转成 JPEG 图片，canvas 随即释放（长文档全留着 canvas 会占几百 MB）
+async function pdfJsPage(d, n, st) {
+  try {
+    const page = await (await pdfDoc(st)).getPage(n + 1);
+    const w = Math.round(d.clientWidth * devicePixelRatio), vp1 = page.getViewport({ scale: 1 });
+    const vp = page.getViewport({ scale: w / vp1.width }), c = document.createElement('canvas');
+    c.width = w; c.height = Math.round(vp.height);
+    await page.render({ canvas: c, viewport: vp }).promise;
+    if (st !== pdfCur) return;
+    const b = await new Promise(res => c.toBlob(res, 'image/jpeg', 0.92));
+    if (st !== pdfCur || !b) return;
+    const u = URL.createObjectURL(b); st.urls.push(u);
+    const img = new Image(); img.alt = ''; img.draggable = false;
+    img.onload = () => d.classList.add('ok'); img.src = u; d.prepend(img);
+    pdfLayer(n, st);
+  } catch { }
+}
+const pdfFindable = () => pdfCur && pdfCur.host && view.contains(pdfCur.host);
+// 查找：逐页取文字（不依赖是否渲染过），找到第一个就先跳过去，剩下的边找边数
+let findGen = 0, pdfCounting = false;   // 还在往后数结果时，状态后面带 …
+async function pdfRunFind(q) {
+  const gen = ++findGen, st = pdfCur;
+  if (!q) { $('#find-st').textContent = ''; return; }
+  $('#find-st').textContent = '…'; pdfCounting = true;
+  let doc;
+  try { doc = await pdfDoc(st); } catch { if (gen === findGen) $('#find-st').textContent = '0/0'; return; }
+  for (let i = 0; i < doc.numPages && hits.length < 5000; i++) {
+    let tc;
+    try { tc = await pdfText(i, st); } catch { continue; }
+    if (gen !== findGen || st !== pdfCur) return;
+    const s = tc.items.map(it => it.str || '').join('').toLowerCase();
+    for (let k = s.indexOf(q); k >= 0 && hits.length < 5000; k = s.indexOf(q, k + q.length)) hits.push({ page: i, start: k, len: q.length });
+    if (hits.length && hit < 0) pdfGo(0);
+    else $('#find-st').textContent = (hits.length ? hit + 1 : 0) + '/' + hits.length + '…';
+  }
+  if (gen !== findGen) return;
+  pdfCounting = false;
+  $('#find-st').textContent = hits.length ? (hit + 1) + '/' + hits.length : '0/0';
+}
+// 文字层里按“全部文字串起来的偏移”取 Range：文字层每个 span 就是一个文本项，串起来正好是查找用的那串
+function pdfRange(layer, start, len) {
+  const nodes = layer._nodes ||= (() => {
+    const a = [], tw = document.createTreeWalker(layer, NodeFilter.SHOW_TEXT);
+    let pos = 0;
+    for (let n; (n = tw.nextNode());) { a.push([n, pos]); pos += n.data.length; }
+    return a;
+  })();
+  const at = off => { for (let j = nodes.length - 1; j >= 0; j--) if (nodes[j][1] <= off) return [nodes[j][0], Math.min(off - nodes[j][1], nodes[j][0].data.length)]; return null; };
+  const a = at(start), b = at(start + len);
+  if (!a || !b) return null;
+  const r = new Range(); r.setStart(a[0], a[1]); r.setEnd(b[0], b[1]);
+  return r;
+}
+function pdfHighlight() {
+  if (!pdfCur) return;
+  const rs = [];
+  for (const h of hits) { const l = pdfCur.done.get(h.page); const r = l && pdfRange(l, h.start, h.len); if (r) rs.push(r); }
+  if (rs.length) CSS.highlights.set('peek-hit', new Highlight(...rs));
+}
+async function pdfGo(i) {
+  if (!hits.length) return;
+  hit = (i + hits.length) % hits.length;
+  const h = hits[hit], st = pdfCur;
+  $('#find-st').textContent = (hit + 1) + '/' + hits.length + (pdfCounting ? '…' : '');
+  const layer = await pdfLayer(h.page, st);
+  if (!layer || st !== pdfCur || hits[hit] !== h) return;
+  pdfHighlight();
+  const r = pdfRange(layer, h.start, h.len);
+  if (!r) return;
+  CSS.highlights.set('peek-cur', new Highlight(r));
+  r.startContainer.parentElement.scrollIntoView({ block: 'center', inline: 'nearest' });
 }
 
 // ---------- 渲染器 ----------
@@ -438,7 +576,7 @@ const peek = window.peek = {
     $('#name').textContent = info.name;
     $('#b-ocr').hidden = true; setPop('ocrpop', false); $('#hash').textContent = ''; $('#b-hash').disabled = false;
     if (curFont) { document.fonts.delete(curFont); curFont = null; }
-    showFind(false);
+    showFind(false); pdfReset();
     view.scrollTop = 0; view.scrollLeft = 0;
     renderProps();
     if (!info.exists) return card(info, '文件不存在');
@@ -473,7 +611,7 @@ const peek = window.peek = {
     if (r.error) return card(cur, r.error);
     renderPdf(r.pdf, r.url, token);
   },
-  clear() { token++; view.innerHTML = ''; cur = null; },
+  clear() { token++; pdfReset(); view.innerHTML = ''; cur = null; },
   position(i, n) { if (cur) { cur.index = i; cur.total = n; } },
   setPinned(b) { pinned = b; $('#b-pin').classList.toggle('on', b); },
   hash(h) { if (h.path !== cur?.path) return; $('#hash').textContent = h.error ? h.error : `MD5\n${h.md5}\nSHA256\n${h.sha256}`; $('#b-hash').disabled = false; },
@@ -504,12 +642,13 @@ let hits = [], hit = -1;
 function showFind(on) {
   $('#findbar').hidden = !on; $('#b-find').classList.toggle('on', on);
   if (on) { $('#find-in').focus(); $('#find-in').select(); runFind(); }
-  else { hits = []; hit = -1; CSS.highlights.clear(); $('#find-st').textContent = ''; }
+  else { findGen++; hits = []; hit = -1; CSS.highlights.clear(); $('#find-st').textContent = ''; }
 }
 const toggleFind = () => showFind($('#findbar').hidden);
 function runFind() {
   const q = $('#find-in').value.toLowerCase();
   hits = []; hit = -1; CSS.highlights.clear();
+  if (pdfFindable()) return pdfRunFind(q);   // PDF 页是图片，文字在 pdf.js 文字层里，逐页取
   if (q) {
     const tw = document.createTreeWalker(view, NodeFilter.SHOW_TEXT);
     for (let n; (n = tw.nextNode()) && hits.length < 5000;) {
@@ -524,6 +663,7 @@ function runFind() {
   $('#find-st').textContent = q ? '0/0' : '';
 }
 function goFind(i) {
+  if (pdfFindable()) return pdfGo(i);
   if (!hits.length) return;
   hit = (i + hits.length) % hits.length;
   CSS.highlights.set('peek-cur', new Highlight(hits[hit]));
@@ -576,7 +716,11 @@ document.addEventListener('keydown', e => {
   else if (e.ctrlKey && (k === 't' || k === 'T')) { e.preventDefault(); post('pin'); }
   else if (!e.ctrlKey && (k === 'i' || k === 'I')) { $('#b-info').click(); }
 }, true);
-window.addEventListener('resize', () => { const h = view.querySelector('.docx-host'); if (h) fitDocx(h); });
+window.addEventListener('resize', () => {
+  const h = view.querySelector('.docx-host'); if (h) fitDocx(h);
+  // PDF 文字层跟着页宽缩放
+  view.querySelectorAll('.pdf .textLayer').forEach(l => l.style.setProperty('--total-scale-factor', l.parentNode.clientWidth / l.dataset.w));
+});
 document.addEventListener('contextmenu', e => { if (!String(window.getSelection())) e.preventDefault(); });
 
 post('ready');
