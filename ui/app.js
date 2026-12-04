@@ -152,15 +152,34 @@ function converting(info) {
 
 function renderImage(info, src, isThumb) {
   view.innerHTML = `<div class="zoomwrap checker"><img class="img" alt="" draggable="false"></div>`;
-  const img = view.querySelector('img'), wrap = view.firstChild;
+  let img = view.querySelector('img');
+  const wrap = view.firstChild;
   const t = token;
-  img.onload = () => {
+  // 整张解码完再换上去：直接给 <img> 设 src 会边读边画，几 MB 的图能看到从上往下一行行出来。
+  // 解码超过 60ms 先垫系统缩略图（拉到最终显示大小），解码好再换清晰的，同果核看图的先模糊后清晰
+  const full = new Image();
+  full.className = 'img'; full.alt = ''; full.draggable = false;
+  full.src = src;
+  const ph = isThumb ? 0 : setTimeout(() => {
+    if (t !== token || full.parentNode) return;
+    if (cur.sized && cur.pw > 0) {
+      const s = Math.min(1, wrap.clientWidth / cur.pw, wrap.clientHeight / cur.ph);
+      img.style.width = cur.pw * s + 'px'; img.style.height = cur.ph * s + 'px';
+    }
+    img.onerror = () => img.removeAttribute('src');
+    img.src = thumbUrl(info.path, 1280);
+  }, 60);
+  full.decode().then(() => {
     if (t !== token) return;
+    clearTimeout(ph);
+    wrap.replaceChild(full, img); img = full;
     if (!isThumb) setMeta('尺寸', img.naturalWidth + ' × ' + img.naturalHeight);
     fit(img.naturalWidth, img.naturalHeight, t);
-  };
-  img.onerror = () => { if (t !== token) return; if (!isThumb) renderImage(info, thumbUrl(info.path, 2048), true); else card(info, '无法解码此图片'); };
-  img.src = src;
+  }, () => {
+    if (t !== token) return;
+    clearTimeout(ph);
+    if (!isThumb) renderImage(info, thumbUrl(info.path, 2048), true); else card(info, '无法解码此图片');
+  });
   let scale = 0;
   const apply = () => {
     if (!scale) { img.classList.remove('actual'); img.style.width = ''; return; }
@@ -170,7 +189,7 @@ function renderImage(info, src, isThumb) {
   // 滚轮直接缩放，以鼠标所在点为中心
   wrap.addEventListener('wheel', e => {
     e.preventDefault();
-    if (!img.naturalWidth) return;
+    if (!full.parentNode) return;   // 还是垫底的缩略图，尺寸不对，等清晰图换上再缩放
     const r = wrap.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
     const ow = img.clientWidth, oh = img.clientHeight;
     const fx = (wrap.scrollLeft + mx - img.offsetLeft) / ow, fy = (wrap.scrollTop + my - img.offsetTop) / oh;

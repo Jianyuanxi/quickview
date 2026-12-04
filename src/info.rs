@@ -112,10 +112,73 @@ fn pdf_page_size(path: &str) -> Option<(f64, f64)> {
     (w > 1.0 && h > 1.0).then_some((w, h))
 }
 
+/// SVG 的显示尺寸：读文件开头 <svg> 标签的 width/height（换算成 px），没有或是百分比就用 viewBox。
+/// 系统属性读不到 SVG 尺寸，以前窗口先按 800×600 显示、页面加载后再缩，会闪一下（issue #1）
+fn svg_size(path: &str) -> Option<(f64, f64)> {
+    use std::io::Read;
+    let mut buf = Vec::new();
+    std::fs::File::open(path).ok()?.take(64 << 10).read_to_end(&mut buf).ok()?;
+    let s = String::from_utf8_lossy(&buf);
+    let start = s.find("<svg")?;
+    let tag = &s[start..start + s[start..].find('>')?];
+    let attr = |name: &str| -> Option<String> {
+        let mut from = 0;
+        while let Some(i) = tag[from..].find(name) {
+            let at = from + i;
+            from = at + name.len();
+            // 前面必须是空白，避免匹配到 stroke-width 这类
+            if !tag[..at].ends_with(char::is_whitespace) {
+                continue;
+            }
+            let rest = tag[from..].trim_start().strip_prefix('=')?.trim_start();
+            let q = rest.chars().next()?;
+            if q != '"' && q != '\'' {
+                return None;
+            }
+            return Some(rest[1..].split(q).next()?.trim().to_string());
+        }
+        None
+    };
+    let len = |v: &str| -> Option<f64> {
+        let v = v.trim();
+        let num_end = v.find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-' || c == '+' || c == 'e')).unwrap_or(v.len());
+        let n: f64 = v[..num_end].parse().ok()?;
+        let k = match v[num_end..].trim() {
+            "" | "px" => 1.0,
+            "pt" => 96.0 / 72.0,
+            "pc" => 16.0,
+            "in" => 96.0,
+            "cm" => 96.0 / 2.54,
+            "mm" => 96.0 / 25.4,
+            "em" => 16.0,
+            "ex" => 8.0,
+            _ => return None, // 百分比等
+        };
+        (n > 0.0).then_some(n * k)
+    };
+    let vb = attr("viewBox").and_then(|v| {
+        let n: Vec<f64> = v.split(|c: char| c.is_whitespace() || c == ',').filter_map(|x| x.parse().ok()).collect();
+        (n.len() == 4 && n[2] > 0.0 && n[3] > 0.0).then(|| (n[2], n[3]))
+    });
+    let w = attr("width").and_then(|v| len(&v));
+    let h = attr("height").and_then(|v| len(&v));
+    match (w, h, vb) {
+        (Some(w), Some(h), _) => Some((w, h)),
+        (Some(w), None, Some((vw, vh))) => Some((w, w * vh / vw)),
+        (None, Some(h), Some((vw, vh))) => Some((h * vw / vh, h)),
+        (None, None, Some(v)) => Some(v),
+        _ => None,
+    }
+}
+
 /// 窗口内容区想要的大小（逻辑像素）和最多占工作区的比例，照原版 QuickLook 各插件的 PreferredSize。
 /// 在显示内容之前先把窗口调好，不会先大后小闪一下。sized=false 表示没读到真实尺寸，页面加载后再校正
 pub fn preferred_size(path: &str, kind: &str) -> (f64, f64, f64, bool) {
     match kind {
+        "image" if path.to_ascii_lowercase().ends_with(".svg") => match svg_size(path) {
+            Some((w, h)) => (w, h, 0.8, true),
+            None => (800.0, 600.0, 0.8, false),
+        },
         "image" | "thumbimg" => match crate::native::media_size(path) {
             Some((w, h)) => (w, h, 0.8, true),
             None => (800.0, 600.0, 0.8, false),
