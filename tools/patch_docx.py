@@ -83,6 +83,21 @@ PATCHES.append(('Peek 补丁：制表位原点',
     'const p=parseFloat(o.marginLeft),d=l.left+p,',
     'const p=parseFloat(o.marginLeft),d=l.left-p/* Peek 补丁：制表位原点 */,'))
 
+# 浮动表格（tblpPr）：原库只左浮动，不认 tblpX 偏移，还把“与文字的距离”当成左外边距。比版心宽、靠负偏移伸进页边的表格（报名表、收集表常见）
+# 就整体靠右、右边被纸边裁掉。按 tblpX/tblpXSpec 定位（实测 WPS：偏移是表格左边框的位置；浮动表格不认 jc、tblInd）。
+# 相对页面的偏移要减左页边距，用 section 上的 --pl；居中的不浮动，用 50% 平移，比版心宽时也是两边对称伸出。
+PATCHES.append(('Peek 补丁：浮动表格',
+    'case"right":delete t.cssStyle["text-align"],t.cssStyle["margin-left"]="auto"}}parseTablePosition(e,t){',
+    'case"right":delete t.cssStyle["text-align"],t.cssStyle["margin-left"]="auto"}t._tp&&(/* Peek 补丁：浮动表格 */(c,e)=>{'
+    'const x=w.attr(e,"tblpXSpec"),X=w.lengthAttr(e,"tblpX")||"0pt",Y=w.lengthAttr(e,"tblpY");'
+    '"center"==x?(delete c.float,c["margin-left"]=c["margin-right"]="0",c.position="relative",c.left="50%",c.transform="translateX(-50%)")'
+    ':"right"==x||"outside"==x?(c.float="right",c["margin-right"]="0")'
+    ':c["margin-left"]=x?"0":"page"==w.attr(e,"horzAnchor")?`calc(${X} - var(--pl, 0pt))`:X,'
+    'Y&&"text"==w.attr(e,"vertAnchor")&&(c["margin-top"]=Y)})(t.cssStyle,t._tp),delete t._tp}parseTablePosition(e,t){t._tp=e;'))
+PATCHES.append(('Peek 补丁：浮动表格',
+    'this.h({tagName:"section",className:e,style:a})}',
+    '(s=>(s.style.setProperty("--pl",a.paddingLeft||"0pt"),s))(this.h({tagName:"section",className:e,style:a}))/* Peek 补丁：浮动表格 */}'))
+
 done = 0
 for mark, old, new in PATCHES:
     if new in s:

@@ -4,6 +4,7 @@ mod info;
 mod native;
 mod paddle;
 mod shell;
+mod update;
 
 use serde_json::{json, Value};
 use std::borrow::Cow;
@@ -41,6 +42,7 @@ enum UserEvent {
     Key(isize),
     Ipc(String),
     Menu(MenuEvent),
+    Update(update::Event),
     Tick,
 }
 
@@ -485,6 +487,10 @@ fn main() {
         }
         return;
     }
+    // 检查更新、下载安装包的子进程（update::run 启动）
+    if args.first().is_some_and(|a| a == "--update") {
+        return update::child(&args[1..]);
+    }
     if !single_instance() {
         // 已在运行：把参数里的路径交给它预览
         if let Some(p) = args.first() {
@@ -632,8 +638,13 @@ fn main() {
     let tray_icon = tray_icon::Icon::from_resource(1, Some((tray_px, tray_px))).expect("exe 缺少图标资源");
     let menu = Menu::new();
     let auto_item = CheckMenuItem::new("开机自启", true, native::autostart_enabled(), None);
+    let mut updater = update::Updater::new(proxy.clone(), args.first().is_some_and(|a| a == "--updated"));
+    let check_item = MenuItem::new("检查更新", true, None);
+    let autoup_item = CheckMenuItem::new("自动更新", true, updater.auto, None);
     let quit_item = MenuItem::new("退出", true, None);
     let _ = menu.append(&auto_item);
+    let _ = menu.append(&autoup_item);
+    let _ = menu.append(&check_item);
     let _ = menu.append(&quit_item);
     // 开机自启时任务栏可能还没起来，托盘创建会失败；失败不退出，前两分钟每 2 秒重试一次，之后跟着 Tick 重试
     let make_tray = move || TrayIconBuilder::new().with_menu(Box::new(menu.clone())).with_tooltip("QuickView 快速预览（资源管理器或 Everything 里选中文件按空格）").with_icon(tray_icon.clone()).build().ok();
@@ -718,6 +729,25 @@ fn main() {
                         let _ = std::fs::write(&off_flag, b"");
                     }
                     auto_item.set_checked(on);
+                } else if e.id == autoup_item.id() {
+                    updater.set_auto(!updater.auto);
+                    autoup_item.set_checked(updater.auto);
+                } else if e.id == check_item.id() {
+                    if updater.found.is_some() {
+                        if updater.handle(update::Event::Go, true) {
+                            *cf = ControlFlow::Exit;
+                        }
+                    } else {
+                        updater.check(true);
+                    }
+                }
+            }
+            Event::UserEvent(UserEvent::Update(e)) => {
+                if updater.handle(e, !app.window.is_visible()) {
+                    *cf = ControlFlow::Exit;
+                }
+                if let Some(r) = &updater.found {
+                    check_item.set_text(format!("更新到 {} 并重启", r.version));
                 }
             }
             Event::UserEvent(UserEvent::Key(k)) => match k {
@@ -740,6 +770,9 @@ fn main() {
                         app.webview = None;
                         app.ready = false;
                     }
+                }
+                if updater.tick(!app.window.is_visible()) {
+                    *cf = ControlFlow::Exit;
                 }
             }
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => app.hide(),

@@ -1,4 +1,4 @@
-"""给 ui/vendor/pptx-preview.umd.js 打 Peek 补丁（第 1–12 项）。
+"""给 ui/vendor/pptx-preview.umd.js 打 Peek 补丁（第 1–22 项）。
 基准是只带 rot/flip 补丁的版本：git show 8519eee:ui/vendor/pptx-preview.umd.js > ui/vendor/pptx-preview.umd.js；
 升级该库时先手工补回 rot/flip，再跑本脚本。每项替换都核对命中次数，对不上就报错退出。"""
 import os, sys
@@ -142,6 +142,18 @@ rep('r&&(e.color=ir(r,this.node.theme,this.node));',
 # 21. 字距 spc（1/100 磅，和字号同一换算）；原库忽略
 rep('return a.bold&&(l.style.fontWeight="bold"),',
     'return a.spc&&+a.spc&&(l.style.letterSpacing=parseInt(a.spc)/100*(u/(a.size||u))+"px")/* Peek 补丁：字距 */,a.bold&&(l.style.fontWeight="bold"),')
+
+# 22. 组合里的子项也按文件里的先后叠放；原库只给幻灯片顶层排序，组合内按类型排（先图形组、后形状），
+#     底色块写在子组合前面时反而画在上面，把文字和图标全盖住，看着是空白卡片
+rep('for(var d=0;d<t.nodes.length;d++){var p=t.nodes[d],f=void 0;p instanceof Mr?f=zr(p):p instanceof Sr?f=ii(p):p instanceof Cr&&(f=oi(p))',
+    't.nodes.sort((function(t,e){return t.order-e.order}))/* Peek 补丁：组合内叠放次序 */;'
+    'for(var d=0;d<t.nodes.length;d++){var p=t.nodes[d],f;f=R._renderNode(p)')
+
+# 23. 组合里的图表、表格、SmartArt 也要画（上一项已改成走 _renderNode）；它们是异步解析的，原库不等组合解析完就往下走
+rep('function oi(t){', 'function oi(t,R){/* Peek 补丁：组合内图表表格 */')
+rep('t instanceof Cr?oi(t):', 't instanceof Cr?oi(t,this):')
+rep('Dr(this.nodes,t,this.pptx,this.ctx,this)},', 'this._p=Dr(this.nodes,t,this.pptx,this.ctx,this).catch((function(e){console.warn("pptx group",e)}))},')
+rep('C=M[I],t.push(new Cr(C,n,r,i));return[3,16];', 'C=M[I],t.push(new Cr(C,n,r,i));return[4,Promise.all(t.map((function(x){return x._p})))];')
 
 open(P, 'w', encoding='utf8', newline='').write(s)
 print('patched')
