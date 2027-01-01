@@ -619,3 +619,84 @@ pub fn send_to_running(text: &str) -> bool {
         true
     }
 }
+
+// ---------- 命名管道 IPC：外部文件管理器免启动新进程直连 ----------
+const PIPE_NAME: &str = r"\\.\pipe\QuickView";
+
+/// 解析命名管道收到的一条消息，返回 `(is_toggle, path)`。
+/// 支持 `Toggle|<path>`、`Switch|<path>`、`QuickLook.App.PipeMessages.{Toggle|Switch}|<path>` 及纯路径。
+fn parse_pipe_message(raw: &str) -> Option<(bool, String)> {
+    let line = raw.trim_end_matches(|c| c == '\r' || c == '\n').trim();
+    if line.is_empty() {
+        return None;
+    }
+    let (is_toggle, rest) = if let Some((cmd, p)) = line.split_once('|') {
+        match cmd {
+            "Toggle" | "QuickLook.App.PipeMessages.Toggle" => (true, p),
+            "Switch" | "QuickLook.App.PipeMessages.Switch" => (false, p),
+            _ => (true, p),
+        }
+    } else {
+        (true, line)
+    };
+    let clean = rest.trim().trim_start_matches(r"\\?\").to_string();
+    if clean.is_empty() {
+        None
+    } else {
+        Some((is_toggle, clean))
+    }
+}
+
+/// 启动 `\\.\pipe\QuickView` 命名管道监听线程（每次连接读完 EOF 后关闭，适合单行短消息）。
+pub fn start_pipe_ipc(tx: Sender<(bool, String)>) {
+    use windows::Win32::Foundation::{CloseHandle, ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE};
+    use windows::Win32::Storage::FileSystem::{PIPE_ACCESS_INBOUND, ReadFile};
+    use windows::Win32::System::Pipes::{
+        ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE, PIPE_WAIT,
+    };
+
+    std::thread::spawn(move || {
+        let name = HSTRING::from(PIPE_NAME);
+        loop {
+            let handle = unsafe {
+                CreateNamedPipeW(
+                    &name,
+                    PIPE_ACCESS_INBOUND,
+                    PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                    4,
+                    4096,
+                    4096,
+                    0,
+                    None,
+                )
+            };
+            if handle == INVALID_HANDLE_VALUE {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                continue;
+            }
+            let connected = unsafe { ConnectNamedPipe(handle, None) };
+            let ok = connected.is_ok()
+                || connected.err().is_some_and(|e| e.code() == ERROR_PIPE_CONNECTED.to_hresult());
+            if ok {
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                loop {
+                    let mut read = 0u32;
+                    let r = unsafe { ReadFile(handle, Some(&mut chunk), Some(&mut read), None) };
+                    if r.is_err() || read == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&chunk[..read as usize]);
+                }
+                if let Ok(text) = std::str::from_utf8(&buf) {
+                    if let Some(msg) = parse_pipe_message(text) {
+                        let _ = tx.send(msg);
+                    }
+                }
+            }
+            unsafe {
+                let _ = CloseHandle(handle);
+            }
+        }
+    });
+}

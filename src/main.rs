@@ -40,6 +40,8 @@ enum UserEvent {
     TrayRetry,
     /// 预览窗口在前台时钩子截下的按键（native::KEY_*）
     Key(isize),
+    /// 命名管道收到的切换预览请求（仅窗口可见时切换，不抢焦点）
+    PipeSwitch(String),
     Ipc(String),
     Menu(MenuEvent),
     Update(update::Event),
@@ -243,6 +245,20 @@ impl App {
             let _ = w.focus();
         }
         self.hidden_at = None;
+    }
+
+    /// 命名管道切选：仅在窗口已显示时切换内容，不抢占调用方焦点。
+    fn switch_preview(&mut self, path: String) {
+        if !self.window.is_visible() {
+            return;
+        }
+        if self.items.len() == 1 && self.items.first() == Some(&path) {
+            return;
+        }
+        self.ev_win = 0;
+        self.items = vec![path];
+        self.index = 0;
+        self.show_current();
     }
 
     /// 内容区 cw×ch（逻辑像素）加顶栏，按比例缩到不超过工作区的 ratio，不放大；最小 300×200：原版最小宽 400，窄长图（竖拍照片、小图）两边会留白。
@@ -590,6 +606,21 @@ fn main() {
             }
         });
     }
+    {
+        let (ptx, prx) = mpsc::channel::<(bool, String)>();
+        native::start_pipe_ipc(ptx);
+        let p = proxy.clone();
+        std::thread::spawn(move || {
+            for (is_toggle, path) in prx {
+                let ev = if is_toggle {
+                    UserEvent::Preview { fg: 0, items: vec![path] }
+                } else {
+                    UserEvent::PipeSwitch(path)
+                };
+                let _ = p.send_event(ev);
+            }
+        });
+    }
     let (htx, hrx) = mpsc::channel::<isize>();
     native::start_hook(htx);
     {
@@ -689,6 +720,7 @@ fn main() {
         *cf = ControlFlow::Wait;
         match event {
             Event::UserEvent(UserEvent::Preview { fg, items }) => app.open_preview(fg, items),
+            Event::UserEvent(UserEvent::PipeSwitch(path)) => app.switch_preview(path),
             Event::UserEvent(UserEvent::List { items, index }) => {
                 // 只在用户还停留在同一个文件时替换列表
                 if app.items.len() == 1 && app.items.get(0) == items.get(index) {
