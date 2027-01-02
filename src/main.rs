@@ -50,7 +50,7 @@ enum UserEvent {
 
 enum WorkerCmd {
     Query(isize),
-    Select(String),
+    Select { fg: isize, path: String },
     EvStep(isize, i64),
     PipeList { path: String, list_file: Option<String> },
 }
@@ -363,7 +363,10 @@ impl App {
         }
         let n = self.items.len() as i64;
         self.index = (((self.index as i64 + d) % n + n) % n) as usize;
-        let _ = self.worker.send(WorkerCmd::Select(self.items[self.index].clone()));
+        let _ = self.worker.send(WorkerCmd::Select {
+            fg: self.prev_fg,
+            path: self.items[self.index].clone(),
+        });
         self.show_current();
     }
 
@@ -674,8 +677,10 @@ fn main() {
                         }
                         view = Some(v);
                     }
-                    WorkerCmd::Select(path) => {
-                        if let Some(v) = &view {
+                    WorkerCmd::Select { fg, path } => {
+                        if fg != 0 && shell::class_name(windows::Win32::Foundation::HWND(fg as _)) == "ArkeWindow" {
+                            native::arke_select(fg, &path);
+                        } else if let Some(v) = &view {
                             shell::select_in_view(v, &path);
                         }
                     }

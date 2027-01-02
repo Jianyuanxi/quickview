@@ -768,3 +768,26 @@ pub fn apply_backdrop(hwnd: HWND, dark: bool, material: &str) {
         );
     }
 }
+
+/// 通知 Arke 窗口同步选中 `path`（走 Arke 集成 API 的 `WM_COPYDATA`，不抢焦点）。
+pub fn arke_select(hwnd_raw: isize, path: &str) {
+    let payload = serde_json::json!({ "v": 1, "cmd": "select", "path": path }).to_string();
+    let bytes = payload.as_bytes();
+    let cds = COPYDATASTRUCT {
+        dwData: 0x454B5241, // "ARKE"
+        cbData: bytes.len() as u32,
+        lpData: bytes.as_ptr() as _,
+    };
+    let own = OWN_HWND.load(std::sync::atomic::Ordering::Relaxed);
+    unsafe {
+        let _ = SendMessageTimeoutW(
+            HWND(hwnd_raw as _),
+            WM_COPYDATA,
+            WPARAM(own as usize),
+            LPARAM(&cds as *const _ as isize),
+            SMTO_ABORTIFHUNG,
+            300,
+            None,
+        );
+    }
+}
