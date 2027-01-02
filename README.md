@@ -40,14 +40,14 @@ Everything 1.4 和 1.5 都支持，↑/↓ 切换时 Everything 里的选中项�
 
 QuickView 运行时会监听本地命名管道 `\\.\pipe\QuickView`，接收单行 UTF-8 消息（结尾可有 `\r\n`），无需启动新进程转发，延迟更低：
 
-- `Toggle|<文件路径>`：打开或关闭该文件的预览（也兼容 `QuickLook.App.PipeMessages.Toggle|<文件路径>`）
+- `Toggle|<文件路径>` 或 `Toggle|<文件路径>|<列表文件路径>`：打开或关闭该文件的预览（也兼容 `QuickLook.App.PipeMessages.Toggle|...`）。传入列表文件（UTF-8，每行一个路径，允许带 BOM）时按列表顺序联动 `↑ / ↓` 切换；未传入时自动扫描同目录条目按名称顺序切换。
 - `Switch|<文件路径>`：预览窗口已打开时切换到该文件，不抢占调用方焦点（也兼容 `QuickLook.App.PipeMessages.Switch|<文件路径>`）
 
 以 [Arke](https://github.com/Koimsurai/Arke) 为例，在外部预览设置中填写（请将 `<用户名>` 替换为实际路径）：
 
 - 外部预览程序：
   ```text
-  pipe:\\.\pipe\QuickView Toggle|{file} || "C:\Users\<用户名>\AppData\Local\Programs\QuickView\QuickView.exe" {file}
+  pipe:\\.\pipe\QuickView Toggle|{file}|{list} || "C:\Users\<用户名>\AppData\Local\Programs\QuickView\QuickView.exe" {file}
   ```
 - 切换选中项时的消息：
   ```text

@@ -52,6 +52,7 @@ enum WorkerCmd {
     Query(isize),
     Select(String),
     EvStep(isize, i64),
+    PipeList { path: String, list_file: Option<String> },
 }
 
 macro_rules! asset {
@@ -230,7 +231,9 @@ impl App {
             self.hide();
             return;
         }
-        self.prev_fg = fg;
+        if fg != 0 {
+            self.prev_fg = fg;
+        }
         self.ev_win = 0;
         self.items = items;
         self.index = 0;
@@ -472,6 +475,45 @@ fn selftest() {
     let _ = std::fs::write(std::env::temp_dir().join("quickview-selftest.txt"), out);
 }
 
+/// 从命名管道传入的列表文件加载有序路径；未提供或读取失败时回退扫描同目录条目（按名称排序）。
+fn load_pipe_list(current: &str, list_file: Option<&str>) -> Vec<String> {
+    if let Some(file) = list_file {
+        if let Ok(content) = std::fs::read_to_string(file) {
+            let items: Vec<String> = content
+                .trim_start_matches('\u{feff}')
+                .lines()
+                .map(|line| line.trim().trim_start_matches(r"\\?\").to_string())
+                .filter(|line| !line.is_empty())
+                .collect();
+            if !items.is_empty() {
+                return items;
+            }
+        }
+    }
+    let Some(parent) = std::path::Path::new(current).parent() else {
+        return Vec::new();
+    };
+    let Ok(rd) = std::fs::read_dir(parent) else {
+        return Vec::new();
+    };
+    let mut dirs = Vec::new();
+    let mut files = Vec::new();
+    for entry in rd.flatten() {
+        let path = entry.path();
+        let text = path.to_string_lossy().trim_start_matches(r"\\?\").to_string();
+        if path.is_dir() {
+            dirs.push(text);
+        } else {
+            files.push(text);
+        }
+    }
+    let cmp = |a: &String, b: &String| a.to_lowercase().cmp(&b.to_lowercase());
+    dirs.sort_by(cmp);
+    files.sort_by(cmp);
+    dirs.extend(files);
+    dirs
+}
+
 fn single_instance() -> bool {
     use windows::core::HSTRING;
     use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
@@ -592,6 +634,16 @@ fn main() {
                             let _ = p.send_event(UserEvent::EvMove { path, index, count });
                         }
                     }
+                    WorkerCmd::PipeList { path, list_file } => {
+                        let items = load_pipe_list(&path, list_file.as_deref());
+                        if let Some(index) = items
+                            .iter()
+                            .position(|x| x == &path)
+                            .or_else(|| items.iter().position(|x| x.eq_ignore_ascii_case(&path)))
+                        {
+                            let _ = p.send_event(UserEvent::List { items, index });
+                        }
+                    }
                 }
             }
         });
@@ -607,17 +659,21 @@ fn main() {
         });
     }
     {
-        let (ptx, prx) = mpsc::channel::<(bool, String)>();
+        let (ptx, prx) = mpsc::channel::<native::PipeMsg>();
         native::start_pipe_ipc(ptx);
         let p = proxy.clone();
+        let w = wtx.clone();
         std::thread::spawn(move || {
-            for (is_toggle, path) in prx {
-                let ev = if is_toggle {
-                    UserEvent::Preview { fg: 0, items: vec![path] }
-                } else {
-                    UserEvent::PipeSwitch(path)
-                };
-                let _ = p.send_event(ev);
+            for msg in prx {
+                match msg {
+                    native::PipeMsg::Toggle { path, list_file, fg } => {
+                        let _ = p.send_event(UserEvent::Preview { fg, items: vec![path.clone()] });
+                        let _ = w.send(WorkerCmd::PipeList { path, list_file });
+                    }
+                    native::PipeMsg::Switch(path) => {
+                        let _ = p.send_event(UserEvent::PipeSwitch(path));
+                    }
+                }
             }
         });
     }

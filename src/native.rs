@@ -623,13 +623,27 @@ pub fn send_to_running(text: &str) -> bool {
 // ---------- 命名管道 IPC：外部文件管理器免启动新进程直连 ----------
 const PIPE_NAME: &str = r"\\.\pipe\QuickView";
 
-/// 解析命名管道收到的一条消息，返回 `(is_toggle, path)`。
-/// 支持 `Toggle|<path>`、`Switch|<path>`、`QuickLook.App.PipeMessages.{Toggle|Switch}|<path>` 及纯路径。
-fn parse_pipe_message(raw: &str) -> Option<(bool, String)> {
+/// 命名管道收到的消息
+pub enum PipeMsg {
+    Toggle { path: String, list_file: Option<String>, fg: isize },
+    Switch(String),
+}
+
+/// 取当前前台窗口句柄（若是 QuickView 自己则返回 0，避免关闭时把焦点还给自己）。
+pub fn foreground_hwnd() -> isize {
+    let fg = unsafe { GetForegroundWindow() }.0 as isize;
+    if fg == OWN_HWND.load(std::sync::atomic::Ordering::Relaxed) { 0 } else { fg }
+}
+
+/// 解析命名管道收到的一条消息。
+/// 支持 `Toggle|<path>`、`Toggle|<path>|<list_file>`、`Switch|<path>`、
+/// `QuickLook.App.PipeMessages.{Toggle|Switch}|...` 及纯路径。
+fn parse_pipe_message(raw: &str, fg: isize) -> Option<PipeMsg> {
     let line = raw.trim_end_matches(|c| c == '\r' || c == '\n').trim();
     if line.is_empty() {
         return None;
     }
+    let clean = |s: &str| s.trim().trim_start_matches(r"\\?\").to_string();
     let (is_toggle, rest) = if let Some((cmd, p)) = line.split_once('|') {
         match cmd {
             "Toggle" | "QuickLook.App.PipeMessages.Toggle" => (true, p),
@@ -639,16 +653,22 @@ fn parse_pipe_message(raw: &str) -> Option<(bool, String)> {
     } else {
         (true, line)
     };
-    let clean = rest.trim().trim_start_matches(r"\\?\").to_string();
-    if clean.is_empty() {
-        None
-    } else {
-        Some((is_toggle, clean))
+    if !is_toggle {
+        let path = clean(rest);
+        return (!path.is_empty()).then_some(PipeMsg::Switch(path));
     }
+    let (path, list_file) = match rest.split_once('|') {
+        Some((p, l)) => {
+            let l = clean(l);
+            (clean(p), (!l.is_empty()).then_some(l))
+        }
+        None => (clean(rest), None),
+    };
+    (!path.is_empty()).then_some(PipeMsg::Toggle { path, list_file, fg })
 }
 
 /// 启动 `\\.\pipe\QuickView` 命名管道监听线程（每次连接读完 EOF 后关闭，适合单行短消息）。
-pub fn start_pipe_ipc(tx: Sender<(bool, String)>) {
+pub fn start_pipe_ipc(tx: Sender<PipeMsg>) {
     use windows::Win32::Foundation::{CloseHandle, ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE};
     use windows::Win32::Storage::FileSystem::{PIPE_ACCESS_INBOUND, ReadFile};
     use windows::Win32::System::Pipes::{
@@ -678,6 +698,7 @@ pub fn start_pipe_ipc(tx: Sender<(bool, String)>) {
             let ok = connected.is_ok()
                 || connected.err().is_some_and(|e| e.code() == ERROR_PIPE_CONNECTED.to_hresult());
             if ok {
+                let fg = foreground_hwnd();
                 let mut buf = Vec::new();
                 let mut chunk = [0u8; 4096];
                 loop {
@@ -689,7 +710,7 @@ pub fn start_pipe_ipc(tx: Sender<(bool, String)>) {
                     buf.extend_from_slice(&chunk[..read as usize]);
                 }
                 if let Ok(text) = std::str::from_utf8(&buf) {
-                    if let Some(msg) = parse_pipe_message(text) {
+                    if let Some(msg) = parse_pipe_message(text, fg) {
                         let _ = tx.send(msg);
                     }
                 }
