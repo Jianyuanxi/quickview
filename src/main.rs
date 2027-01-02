@@ -15,7 +15,7 @@ use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::platform::windows::{IconExtWindows, WindowBuilderExtWindows, WindowExtWindows};
 use tao::window::{Icon, Window, WindowBuilder};
-use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem};
+use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::TrayIconBuilder;
 use wry::{http::Response, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows};
 
@@ -154,6 +154,36 @@ fn url_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).to_string()
 }
 
+/// 外观配置：主题（system / light / dark）与 Windows 11 材质（mica / mica_alt / acrylic / none）
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+struct Appearance {
+    theme: String,
+    material: String,
+}
+
+impl Default for Appearance {
+    fn default() -> Self {
+        Self { theme: "system".into(), material: "mica".into() }
+    }
+}
+
+impl Appearance {
+    fn path() -> std::path::PathBuf {
+        info::data_dir().join("appearance.json")
+    }
+    fn load() -> Self {
+        std::fs::read_to_string(Self::path())
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+    fn save(&self) {
+        if let Ok(s) = serde_json::to_string_pretty(self) {
+            let _ = std::fs::write(Self::path(), s);
+        }
+    }
+}
+
 struct App {
     window: Window,
     ctx: WebContext,
@@ -166,6 +196,7 @@ struct App {
     prev_fg: isize,
     hidden_at: Option<Instant>,
     pinned: bool,
+    appearance: Appearance,
     // 已映射成 x.peekfs 的盘符位掩码；U 盘等后插入的盘要在预览前补映射
     drives: u32,
     proxy: EventLoopProxy<UserEvent>,
@@ -191,7 +222,8 @@ impl App {
                 let _ = p.send_event(UserEvent::Ipc(req.body().clone()));
             })
             .with_devtools(cfg!(debug_assertions))
-            .with_background_color(if native::dark_mode() { (30, 30, 32, 255) } else { (246, 246, 247, 255) })
+            .with_transparent(true)
+            .with_background_color((0, 0, 0, 0))
             .build(&self.window)
             .expect("WebView2 创建失败");
         self.drives = map_drives(&wv, 0);
@@ -224,6 +256,20 @@ impl App {
         self.eval(format!("peek.show({})", v));
     }
 
+    fn effective_dark(&self) -> bool {
+        match self.appearance.theme.as_str() {
+            "dark" => true,
+            "light" => false,
+            _ => native::dark_mode(),
+        }
+    }
+
+    fn apply_look(&mut self) {
+        native::apply_backdrop(hwnd_of(&self.window), self.effective_dark(), &self.appearance.material);
+        let js = format!("peek.setLook({:?},{:?})", self.appearance.theme, self.appearance.material);
+        self.eval(js);
+    }
+
     fn open_preview(&mut self, fg: isize, items: Vec<String>) {
         let visible = self.window.is_visible();
         // 预览已开、再对同一个文件按空格 => 关闭
@@ -238,6 +284,7 @@ impl App {
         self.items = items;
         self.index = 0;
         self.ensure_webview();
+        self.apply_look();
         self.show_current();
         self.window.set_visible(true);
         if let Some(w) = &self.webview {
@@ -330,7 +377,10 @@ impl App {
                 for js in std::mem::take(&mut self.pending) {
                     self.eval(js);
                 }
-                let js = format!("peek.setPinned({})", self.pinned);
+                let js = format!(
+                    "peek.setPinned({});peek.setLook({:?},{:?})",
+                    self.pinned, self.appearance.theme, self.appearance.material
+                );
                 self.eval(js);
             }
             "close" => self.hide(),
@@ -707,6 +757,7 @@ fn main() {
         .with_visible(false)
         .with_inner_size(LogicalSize::new(880.0, 600.0))
         .with_decorations(false)
+        .with_transparent(true)
         .with_undecorated_shadow(true)
         .with_window_icon(Icon::from_resource(1, None).ok())
         .with_taskbar_icon(Icon::from_resource(1, None).ok())
@@ -720,15 +771,45 @@ fn main() {
         let _ = SetWindowPos(hwnd_of(&window), None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     }
 
+    let appearance = Appearance::load();
+    native::apply_backdrop(
+        hwnd_of(&window),
+        match appearance.theme.as_str() {
+            "dark" => true,
+            "light" => false,
+            _ => native::dark_mode(),
+        },
+        &appearance.material,
+    );
+
     // 托盘图标按系统小图标尺寸（随缩放）从 exe 资源里取对应那一帧
     let tray_px = (16.0 * window.scale_factor()).round() as u32;
     let tray_icon = tray_icon::Icon::from_resource(1, Some((tray_px, tray_px))).expect("exe 缺少图标资源");
     let menu = Menu::new();
+    let theme_menu = Submenu::new("主题", true);
+    let t_sys = CheckMenuItem::new("跟随系统", true, appearance.theme == "system", None);
+    let t_light = CheckMenuItem::new("浅色", true, appearance.theme == "light", None);
+    let t_dark = CheckMenuItem::new("深色", true, appearance.theme == "dark", None);
+    let _ = theme_menu.append(&t_sys);
+    let _ = theme_menu.append(&t_light);
+    let _ = theme_menu.append(&t_dark);
+    let mat_menu = Submenu::new("材质", true);
+    let m_mica = CheckMenuItem::new("Mica（云母）", true, appearance.material == "mica", None);
+    let m_alt = CheckMenuItem::new("Mica Alt", true, appearance.material == "mica_alt", None);
+    let m_acrylic = CheckMenuItem::new("Acrylic（亚克力）", true, appearance.material == "acrylic", None);
+    let m_none = CheckMenuItem::new("纯色", true, appearance.material == "none", None);
+    let _ = mat_menu.append(&m_mica);
+    let _ = mat_menu.append(&m_alt);
+    let _ = mat_menu.append(&m_acrylic);
+    let _ = mat_menu.append(&m_none);
     let auto_item = CheckMenuItem::new("开机自启", true, native::autostart_enabled(), None);
     let mut updater = update::Updater::new(proxy.clone(), args.first().is_some_and(|a| a == "--updated"));
     let check_item = MenuItem::new("检查更新", true, None);
     let autoup_item = CheckMenuItem::new("自动更新", true, updater.auto, None);
     let quit_item = MenuItem::new("退出", true, None);
+    let _ = menu.append(&theme_menu);
+    let _ = menu.append(&mat_menu);
+    let _ = menu.append(&PredefinedMenuItem::separator());
     let _ = menu.append(&auto_item);
     let _ = menu.append(&autoup_item);
     let _ = menu.append(&check_item);
@@ -765,6 +846,7 @@ fn main() {
         prev_fg: 0,
         hidden_at: None,
         pinned: false,
+        appearance,
         drives: 0,
         proxy,
         worker: wtx,
@@ -808,6 +890,37 @@ fn main() {
             Event::UserEvent(UserEvent::Menu(e)) => {
                 if e.id == quit_item.id() {
                     *cf = ControlFlow::Exit;
+                } else if e.id == t_sys.id() || e.id == t_light.id() || e.id == t_dark.id() {
+                    let theme = if e.id == t_light.id() {
+                        "light"
+                    } else if e.id == t_dark.id() {
+                        "dark"
+                    } else {
+                        "system"
+                    };
+                    t_sys.set_checked(theme == "system");
+                    t_light.set_checked(theme == "light");
+                    t_dark.set_checked(theme == "dark");
+                    app.appearance.theme = theme.into();
+                    app.appearance.save();
+                    app.apply_look();
+                } else if e.id == m_mica.id() || e.id == m_alt.id() || e.id == m_acrylic.id() || e.id == m_none.id() {
+                    let mat = if e.id == m_alt.id() {
+                        "mica_alt"
+                    } else if e.id == m_acrylic.id() {
+                        "acrylic"
+                    } else if e.id == m_none.id() {
+                        "none"
+                    } else {
+                        "mica"
+                    };
+                    m_mica.set_checked(mat == "mica");
+                    m_alt.set_checked(mat == "mica_alt");
+                    m_acrylic.set_checked(mat == "acrylic");
+                    m_none.set_checked(mat == "none");
+                    app.appearance.material = mat.into();
+                    app.appearance.save();
+                    app.apply_look();
                 } else if e.id == auto_item.id() {
                     let on = !native::autostart_enabled();
                     native::set_autostart(on);

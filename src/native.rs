@@ -721,3 +721,50 @@ pub fn start_pipe_ipc(tx: Sender<PipeMsg>) {
         }
     });
 }
+
+// ---------- 外观与 Windows 11 原生材质（Mica / Mica Alt / Acrylic） ----------
+/// 设置窗口的深浅色标题栏框架、圆角与系统材质背景。
+/// `material`: `"mica"` | `"mica_alt"` | `"acrylic"` | `"none"`
+pub fn apply_backdrop(hwnd: HWND, dark: bool, material: &str) {
+    use windows::Win32::Graphics::Dwm::{
+        DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWCP_ROUND,
+        DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
+        DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMSBT_TABBEDWINDOW, DWMSBT_TRANSIENTWINDOW,
+        DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE,
+    };
+    use windows::Win32::UI::Controls::MARGINS;
+    unsafe {
+        let dark_val = windows::core::BOOL::from(dark);
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            &dark_val as *const _ as _,
+            std::mem::size_of::<windows::core::BOOL>() as u32,
+        );
+        let corner: DWM_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &corner as *const _ as _,
+            std::mem::size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+        );
+        let margins = if material == "none" {
+            MARGINS { cxLeftWidth: 0, cxRightWidth: 0, cyTopHeight: 0, cyBottomHeight: 0 }
+        } else {
+            MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 }
+        };
+        let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
+        let backdrop: DWM_SYSTEMBACKDROP_TYPE = match material {
+            "mica" => DWMSBT_MAINWINDOW,
+            "mica_alt" => DWMSBT_TABBEDWINDOW,
+            "acrylic" => DWMSBT_TRANSIENTWINDOW,
+            _ => DWMSBT_NONE,
+        };
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            &backdrop as *const _ as _,
+            std::mem::size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32,
+        );
+    }
+}

@@ -2,15 +2,53 @@
   --bg: #f6f6f7; --panel: #ffffff; --fg: #1d1d1f; --muted: #6e6e73; --line: #e2e2e6;
   --btn: #ececf0; --btn-h: #dedee4; --accent: #2563eb; --code: #ffffff;
   --icon: #4b4b52; --hover: rgba(0,0,0,.06); --press: rgba(0,0,0,.1); --accent-bg: rgba(37,99,235,.12); --paper: #e9e9ec;
+  --glass-bar: rgba(255,255,255,.58); --glass-pop: rgba(255,255,255,.82); --glass-content: rgba(255,255,255,.45);
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --bg: #1e1e20; --panel: #26262a; --fg: #ececf0; --muted: #9a9aa2; --line: #36363c;
     --btn: #313136; --btn-h: #3c3c43; --accent: #60a5fa; --code: #1b1b1e;
     --icon: #c8c8ce; --hover: rgba(255,255,255,.08); --press: rgba(255,255,255,.13); --accent-bg: rgba(96,165,250,.18); --paper: #2b2b30;
+    --glass-bar: rgba(34,34,38,.58); --glass-pop: rgba(38,38,44,.84); --glass-content: rgba(28,28,32,.45);
     color-scheme: dark;
   }
+}
+html[data-theme="light"] {
+  --bg: #f6f6f7; --panel: #ffffff; --fg: #1d1d1f; --muted: #6e6e73; --line: #e2e2e6;
+  --btn: #ececf0; --btn-h: #dedee4; --accent: #2563eb; --code: #ffffff;
+  --icon: #4b4b52; --hover: rgba(0,0,0,.06); --press: rgba(0,0,0,.1); --accent-bg: rgba(37,99,235,.12); --paper: #e9e9ec;
+  --glass-bar: rgba(255,255,255,.58); --glass-pop: rgba(255,255,255,.82); --glass-content: rgba(255,255,255,.45);
+  color-scheme: light;
+}
+html[data-theme="dark"] {
+  --bg: #1e1e20; --panel: #26262a; --fg: #ececf0; --muted: #9a9aa2; --line: #36363c;
+  --btn: #313136; --btn-h: #3c3c43; --accent: #60a5fa; --code: #1b1b1e;
+  --icon: #c8c8ce; --hover: rgba(255,255,255,.08); --press: rgba(255,255,255,.13); --accent-bg: rgba(96,165,250,.18); --paper: #2b2b30;
+  --glass-bar: rgba(34,34,38,.58); --glass-pop: rgba(38,38,44,.84); --glass-content: rgba(28,28,32,.45);
+  color-scheme: dark;
+}
+html[data-mat="mica"], html[data-mat="mica_alt"], html[data-mat="acrylic"],
+html[data-mat="mica"] body, html[data-mat="mica_alt"] body, html[data-mat="acrylic"] body {
+  background: transparent;
+}
+html[data-mat="mica"] #bar, html[data-mat="mica_alt"] #bar, html[data-mat="acrylic"] #bar,
+html[data-mat="mica"] .note, html[data-mat="mica_alt"] .note, html[data-mat="acrylic"] .note,
+html[data-mat="mica"] .tabs, html[data-mat="mica_alt"] .tabs, html[data-mat="acrylic"] .tabs {
+  background: var(--glass-bar);
+}
+html[data-mat="mica"] .pop, html[data-mat="mica_alt"] .pop, html[data-mat="acrylic"] .pop {
+  background: var(--glass-pop);
+  backdrop-filter: blur(18px);
+}
+html[data-mat="mica"] pre.code, html[data-mat="mica_alt"] pre.code, html[data-mat="acrylic"] pre.code,
+html[data-mat="mica"] .sheet, html[data-mat="mica_alt"] .sheet, html[data-mat="acrylic"] .sheet,
+html[data-mat="mica"] .toc, html[data-mat="mica_alt"] .toc, html[data-mat="acrylic"] .toc {
+  background: var(--glass-content);
+}
+html[data-mat="mica"] .docx-host, html[data-mat="mica_alt"] .docx-host, html[data-mat="acrylic"] .docx-host,
+html[data-mat="mica"] .pdf, html[data-mat="mica_alt"] .pdf, html[data-mat="acrylic"] .pdf {
+  background: transparent;
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; }

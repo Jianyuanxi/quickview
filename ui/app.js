@@ -614,6 +614,12 @@ const peek = window.peek = {
   clear() { token++; pdfReset(); view.innerHTML = ''; cur = null; },
   position(i, n) { if (cur) { cur.index = i; cur.total = n; } },
   setPinned(b) { pinned = b; $('#b-pin').classList.toggle('on', b); },
+  setLook(theme, material) {
+    const root = document.documentElement;
+    if (theme === 'system' || !theme) root.removeAttribute('data-theme');
+    else root.setAttribute('data-theme', theme);
+    root.setAttribute('data-mat', material || 'mica');
+  },
   hash(h) { if (h.path !== cur?.path) return; $('#hash').textContent = h.error ? h.error : `MD5\n${h.md5}\nSHA256\n${h.sha256}`; $('#b-hash').disabled = false; },
   ocr(r) {
     $('#b-ocr').disabled = false;
